@@ -1,31 +1,40 @@
+import { aggregateTraceEdges, sampleTrace, type ITrackMatchService, type TrackMatchOptions, type TraceEdge } from 'places-shared/services';
+import type { Coordinate } from 'places-shared/geo';
+import { shape, arrayOf, optional, isRecord } from "places-shared/utils";
 import { loggedRequestUrl as requestUrl } from "places-shared/utils";
 import { IPlaceExtensionSettings } from "places-shared/settings";
-import { ISnapService, SnapRequest, SnapResult, toMatchedGeometry, executeRateLimited, formatProviderApiError, formatProviderResponseShapeError, mapTravelMode, toSnappedPoint, describeUnsupportedSnapOptions, shouldSendTimestamps } from "places-shared/services";
+import { responseJson, isPosition, ISnapService, SnapRequest, SnapResult, toMatchedGeometry, executeRateLimited, formatProviderApiError, formatProviderResponseShapeError, mapTravelMode, toSnappedPoint, type SnapOptionSupport, shouldSendTimestamps } from "places-shared/services";
 import { geoapifyRateLimits } from "./GeoapifyRateLimits";
 
-import { GEOAPIFY_MODES } from 'places-geoapify/core';
+import { geoapifyLegs, GEOAPIFY_MODES } from 'places-geoapify/core';
 export { GEOAPIFY_MODES };
 
-interface GeoapifyMatchedWaypoint {
-  location?: number[];
-}
+const matchedFeature = shape({
+  geometry: optional(isRecord),
+  properties: optional(shape({ waypoints: optional(arrayOf(shape({ location: optional(isPosition) }))) })),
+});
 
-export class GeoapifySnapService implements ISnapService {
+export class GeoapifySnapService implements ISnapService, ITrackMatchService {
+  readonly providerId = 'geoapify';
+  readonly displayName = 'Geoapify';
+
+  isAvailable(): boolean { return Boolean(this.extensionSettings.apiKey); }
+
   constructor(private extensionSettings: IPlaceExtensionSettings) {}
 
   getProviderName(): string {
     return "geoapify";
   }
 
-  describeUnsupportedRequest(request: SnapRequest): string[] {
-    return describeUnsupportedSnapOptions("Geoapify", request, { timestamps: true });
+  getOptionSupport(): SnapOptionSupport {
+    return { timestamps: true };
   }
 
   getMaxPointCount(): number {
     return 1000;
   }
 
-  async snapPoints(request: SnapRequest): Promise<SnapResult> {
+  private async match(request: SnapRequest) {
     const maxPointCount = this.getMaxPointCount();
 
     if (request.points.length > maxPointCount) {
@@ -35,7 +44,7 @@ export class GeoapifySnapService implements ISnapService {
     const sendTimes = shouldSendTimestamps(request);
     // The Map Matching API has no per-point radius parameter; request.radiusMeters is ignored.
     const response = await executeRateLimited(geoapifyRateLimits, "snap", () => requestUrl({
-      url: `https://api.geoapify.com/v1/mapmatching?apiKey=${this.extensionSettings.apiKey ?? ""}`,
+      url: `https://api.geoapify.com/v1/mapmatching?apiKey=${this.extensionSettings.apiKey}`,
       method: "POST",
       contentType: "application/json",
       body: JSON.stringify({
@@ -59,8 +68,27 @@ export class GeoapifySnapService implements ISnapService {
       }));
     }
 
-    const collection = response.json as { features?: Array<{ geometry?: { coordinates?: unknown }; properties?: { waypoints?: GeoapifyMatchedWaypoint[] } }> };
+    const collection = responseJson(response, shape({ features: optional(arrayOf(matchedFeature)) }));
     const feature = collection.features?.[0];
+    return { feature, response };
+  }
+
+  async matchTrack(points: Coordinate[], options: TrackMatchOptions) {
+    if (points.length < 2) return aggregateTraceEdges([], this.providerId);
+    const mode = options.costing === 'auto' ? 'drive' : options.costing === 'bicycle' ? 'bike' : 'walk';
+    const { feature } = await this.match({ points: sampleTrace(points, this.getMaxPointCount()), mode, units: "metric" });
+    const properties: unknown = feature?.properties;
+    const { coordinates, steps } = geoapifyLegs(feature?.geometry?.coordinates, isRecord(properties) ? properties.legs : undefined);
+    const edges: TraceEdge[] = steps.map(step => ({
+      names: step.name ? [step.name] : [], lengthKm: (step.distance ?? 0) / 1000,
+      surface: step.surface, roadClass: step.road_class, beginShapeIndex: step.from, endShapeIndex: step.to,
+    }));
+
+    return aggregateTraceEdges(edges, this.providerId, coordinates.length, toMatchedGeometry(coordinates));
+  }
+
+  async snapPoints(request: SnapRequest): Promise<SnapResult> {
+    const { feature, response } = await this.match(request);
     const waypoints = feature?.properties?.waypoints;
 
     if (!Array.isArray(waypoints) || waypoints.length !== request.points.length) {

@@ -1,11 +1,11 @@
-import { scalarToString } from "places-shared/utils";
+import { isRecord, scalarToString } from "places-shared/utils";
 import type { Place } from "places-shared/place";
-import { PlacesBoundingBox } from "places-shared/geo";
+import { type Coordinate, PlacesBoundingBox } from "places-shared/geo";
 import { asRecord, nonBlankText, type GeocodingSearchResult } from "places-shared/services";
 
 export function getUnknownArrayProperty(value: unknown, key: string): unknown[] {
-  if (typeof value !== 'object' || value === null || !(key in value)) return [];
-  const property: unknown = (value as Record<string, unknown>)[key];
+  if (!isRecord(value)) return [];
+  const property = value[key];
 
   return Array.isArray(property) ? property : [];
 }
@@ -14,20 +14,9 @@ interface GeoapifyFeature {
   geometry: {
     coordinates: number[];
   };
-  bbox?: GeoapifyBoundingBox;
+  bbox?: number[];
   properties: GeoapifyProperties;
 }
-
-type GeoapifyBoundingBox = number[] | {
-  lon1?: number;
-  lat1?: number;
-  lon2?: number;
-  lat2?: number;
-  minLon?: number;
-  minLat?: number;
-  maxLon?: number;
-  maxLat?: number;
-};
 
 export interface GeoapifyProperties {
   name?: string;
@@ -49,9 +38,9 @@ export interface GeoapifyProperties {
   };
   result_type?: string;
   category?: string;
+  categories?: string[];
   type?: string;
   place_type?: string;
-  bbox?: GeoapifyBoundingBox;
 }
 
 interface GeoapifyReverseResult extends GeoapifyProperties {
@@ -87,29 +76,14 @@ export function formatGeoapifyAddress(props: GeoapifyProperties): string {
   return parts.length > 0 ? parts.join(", ") : scalarToString(props.formatted);
 }
 
-export function geoapifyBoundingBox(value: GeoapifyBoundingBox | undefined): PlacesBoundingBox | null {
-  if (!value) {
+export function geoapifyBoundingBox(value: number[] | undefined): PlacesBoundingBox | null {
+  if (!Array.isArray(value) || value.length < 4 || !value.every((item) => typeof item === 'number')) {
     return null;
   }
 
-  if (Array.isArray(value) && value.length >= 4 && value.every((item) => typeof item === 'number')) {
-    const [minLng, minLat, maxLng, maxLat] = value;
+  const [minLng, minLat, maxLng, maxLat] = value;
 
-    return new PlacesBoundingBox(minLat, minLng, maxLat, maxLng);
-  }
-
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    const minLng = value.lon1 ?? value.minLon;
-    const minLat = value.lat1 ?? value.minLat;
-    const maxLng = value.lon2 ?? value.maxLon;
-    const maxLat = value.lat2 ?? value.maxLat;
-
-    if ([minLng, minLat, maxLng, maxLat].every((item) => typeof item === 'number')) {
-      return new PlacesBoundingBox(minLat, minLng, maxLat, maxLng);
-    }
-  }
-
-  return null;
+  return new PlacesBoundingBox(minLat, minLng, maxLat, maxLng);
 }
 
 export function geoapifyFeatureToPlace(feature: unknown): Place | null {
@@ -167,13 +141,11 @@ export function isGeoapifyReverseResult(obj: unknown): obj is GeoapifyReverseRes
 }
 
 export function geoapifyTags(props: GeoapifyProperties): string[] {
-  return [props.datasource?.sourcename, props.result_type, props.category, props.type, props.place_type]
+  return [props.datasource?.sourcename, props.result_type, props.category, props.type, props.place_type, ...(Array.isArray(props.categories) ? props.categories : [])]
     .filter((tag): tag is string => typeof tag === 'string' && Boolean(tag));
 }
 
-export function buildGeoapifySearchUrl(query: string, apiKey: string, options: {
-  country?: string; limit?: number; filter?: string; proximity?: { longitude: number; latitude: number }; format?: 'json';
-} = {}): string {
+export function buildGeoapifySearchUrl(query: string, apiKey: string, options: { country?: string; limit?: number; filter?: string; proximity?: Coordinate; format?: 'json' } = {}): string {
   const params = new URLSearchParams({ text: query, limit: String(options.limit ?? 10), apiKey });
 
   if (options.proximity) params.set('bias', `proximity:${options.proximity.longitude},${options.proximity.latitude}`);

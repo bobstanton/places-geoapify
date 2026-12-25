@@ -1,7 +1,9 @@
 import type { UnitsSystem } from 'places-shared/units';
-import { logger } from "places-shared/utils";
+import { isRecord, logger } from "places-shared/utils";
 import type * as GeoJSON from "geojson";
-import type { ProviderSettings, RouteHttpClient } from "places-shared/services";
+import type { RouteLegMetricInput, ProviderSettings, RouteHttpClient } from "places-shared/services";
+import { geoapifyLegs } from './GeoapifyLegs';
+import { roadConditionSpan, buildRouteConditionFeatures } from 'places-shared/services';
 import { geoapifyRateLimits } from "./GeoapifyRateLimits";
 import { type DirectionsOverlayRequest, type IsochroneOverlayRequest, type RouteOverlayCapabilities, type RouteOverlayService, type RouteTravelMode, appendDirectionsRouteFeatures, buildDirectionsRouteFeature, formatRouteDistance, assertProviderApiKey, buildRouteLegMetrics, decorateIsochroneFeatureProperties, executeRateLimited, formatIsochroneFeatureName, formatProviderApiError, getIsochroneStyleColor, mapTravelMode } from "places-shared/services";
 export const GEOAPIFY_MODES = { walk: "walk", bike: "bicycle", drive: "drive" } as const;
@@ -38,6 +40,8 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
   getCapabilities(): RouteOverlayCapabilities {
     return {
       routeOptimization: false,
+      routeElevation: true,
+      routeConditions: ['surface', 'waytype'],
       distanceIsochrones: true,
       polygonIsochrones: true,
       trafficIsochrones: true,
@@ -49,7 +53,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
     assertProviderApiKey(this.extensionSettings.apiKey, "Geoapify");
 
     if (request.optimize) {
-      throw new Error("Geoapify directions optimization is not supported by the Places directions overlay yet. Geoapify exposes this through its separate Route Planner API, which uses a different route-planning request model.");
+      throw new Error("The Geoapify directions overlay does not support waypoint optimization.");
     }
 
     const features: GeoJSON.Feature[] = [];
@@ -60,10 +64,11 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
       if (route.length < 2) continue;
 
       const params = new URLSearchParams({
+        ...(request.colorBy ? { details: request.colorBy === 'grade' ? 'elevation' : 'route_details' } : {}),
         waypoints: route.map((point) => `${point.latitude},${point.longitude}`).join("|"),
         mode: mapTravelMode(request.mode, GEOAPIFY_MODES),
         ...(request.traffic && request.mode === "drive" ? { traffic: "approximated" } : {}),
-        apiKey: this.extensionSettings.apiKey ?? "",
+        apiKey: this.extensionSettings.apiKey,
       });
 
       const response = await executeRateLimited(geoapifyRateLimits, "directions", () => this.http({ url: `https://api.geoapify.com/v1/routing?${String(params)}` }));
@@ -84,7 +89,21 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
       for (const feature of collection.features ?? []) {
         const routeFeature = this.decorateRouteFeature(feature, route, index, request);
 
-        await appendDirectionsRouteFeatures(features, routeFeature, request);
+        const kind = request.colorBy;
+        const geometry = feature.geometry;
+        const conditions: GeoJSON.Feature[] = [];
+
+        if (kind && (geometry.type === 'MultiLineString' || geometry.type === 'LineString')) {
+          const { coordinates, steps } = geoapifyLegs(geometry.coordinates, feature.properties?.legs);
+
+          if (coordinates.length >= 2) routeFeature.geometry = { type: 'LineString', coordinates };
+          if (kind === 'surface' || kind === 'waytype') {
+            const spans = steps.map(step => roadConditionSpan(kind, step.from, step.to, kind === 'surface' ? step.surface : step.road_class));
+
+            conditions.push(...buildRouteConditionFeatures(routeFeature, kind, spans));
+          }
+        }
+        await appendDirectionsRouteFeatures(features, routeFeature, request, conditions);
       }
     }
 
@@ -105,7 +124,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
           type: request.rangeType === "time" ? "time" : "distance",
           range: request.rangeType === "time" ? String(range * 60) : String(range),
           ...(request.traffic && request.mode === "drive" ? { traffic: "approximated" } : {}),
-          apiKey: this.extensionSettings.apiKey ?? "",
+          apiKey: this.extensionSettings.apiKey,
         });
 
         const response = await executeRateLimited(geoapifyRateLimits, "isochrones", () => this.http({ url: `https://api.geoapify.com/v1/isoline?${String(params)}` }));
@@ -132,7 +151,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
     return { type: "FeatureCollection", features };
   }
 
-  private decorateRouteFeature(feature: GeoJSON.Feature, route: DirectionsOverlayRequest['routes'][number], index: number, request: DirectionsOverlayRequest): GeoJSON.Feature {
+  private decorateRouteFeature(feature: GeoJSON.Feature, route: DirectionsOverlayRequest['routes'][number], index: number, request: DirectionsOverlayRequest) {
     const properties = feature.properties ?? {};
     const decorated = buildDirectionsRouteFeature({
       request, provider: 'geoapify', routeIndex: index, route, optimized: false,
@@ -145,7 +164,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
     return { ...feature, ...decorated, properties: { ...properties, ...decorated.properties } };
   }
 
-  private decorateIsochroneFeature(feature: GeoJSON.Feature, centerName: string | undefined, mode: RouteTravelMode, rangeType: IsochroneOverlayRequest["rangeType"], range: number, index: number, style: IsochroneOverlayRequest["style"], units?: UnitsSystem): GeoJSON.Feature {
+  private decorateIsochroneFeature(feature: GeoJSON.Feature, centerName: string | undefined, mode: RouteTravelMode, rangeType: IsochroneOverlayRequest["rangeType"], range: number, index: number, style: IsochroneOverlayRequest["style"], units: UnitsSystem): GeoJSON.Feature {
     const color = getIsochroneStyleColor(index, style);
 
     return {
@@ -161,7 +180,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
   }
 }
 
-function extractGeoapifyLegMetrics(properties: GeoJSON.GeoJsonProperties): Array<{ distanceMeters: number; durationSeconds: number }> {
+function extractGeoapifyLegMetrics(properties: GeoJSON.GeoJsonProperties): RouteLegMetricInput[] {
   const legs: unknown = properties?.legs;
 
   if (!Array.isArray(legs)) {
@@ -171,7 +190,7 @@ function extractGeoapifyLegMetrics(properties: GeoJSON.GeoJsonProperties): Array
   }
 
   return legs.map((leg) => {
-    const value = leg && typeof leg === "object" ? leg as Record<string, unknown> : {};
+    const value = isRecord(leg) ? leg : {};
 
     if (value.distance === undefined || value.time === undefined) {
       logger.scope("Geoapify").debug("Routing leg missing expected distance/time fields", { legKeys: Object.keys(value) });

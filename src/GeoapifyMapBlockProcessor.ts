@@ -16,10 +16,10 @@ export class GeoapifyMapBlockProcessor extends MapLibreProviderBase {
   }
 
   protected getStyleUrl(style: string): string | undefined {
-    return geoapifyStyleUrl(style, this.extensionSettings.apiKey ?? '');
+    return geoapifyStyleUrl(style, this.extensionSettings.apiKey);
   }
 
-  protected getSupportedStyles(): string[] {
+  protected override getSupportedStyles(): string[] {
     return GEOAPIFY_STYLE_IDS;
   }
 

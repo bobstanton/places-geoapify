@@ -1,8 +1,9 @@
 import { buildGeoapifySearchUrl, getUnknownArrayProperty, geoapifyPlace, geoapifyBoundingBox, geoapifyFeatureToPlace, isGeoapifyFeature, isGeoapifyReverseResult } from "places-geoapify/core";
 export { formatGeoapifyAddress } from "places-geoapify/core";
-import { loggedRequestUrl as requestUrl, redactUrl } from "places-shared/utils";
+import { loggedRequestUrl as requestUrl, redactUrl, parseCountryCodes } from "places-shared/utils";
 import { Place } from "places-shared/place";
 import { Coordinate, PlacesBoundingBox } from "places-shared/geo";
+import { km } from "places-shared/units";
 import { IPlaceExtensionSettings } from "places-shared/settings";
 import { IPlacesService, lookupPlaceWithNearOrInQuery } from "places-shared/services";
 import { logger } from "places-shared/utils";
@@ -36,9 +37,12 @@ export class GeoapifyApiService implements IPlacesService {
     }
 
     try {
-      const url = buildGeoapifySearchUrl(query.trim(), this.extensionSettings.apiKey, {
-        filter: `rect:${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}`,
-      });
+      const country = parseCountryCodes(this.extensionSettings.country, 'lower').join(',');
+      const filter = `rect:${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}${country ? `|countrycode:${country}` : ''}`;
+      const categories = /^category:\s*([a-z0-9_.]+(?:,[a-z0-9_.]+)*)$/i.exec(query.trim())?.[1];
+      const url = categories
+        ? `https://api.geoapify.com/v2/places?${new URLSearchParams({ categories, filter, apiKey: this.extensionSettings.apiKey })}`
+        : buildGeoapifySearchUrl(query.trim(), this.extensionSettings.apiKey, { filter });
 
       logger.scope('Places').debug('[Geoapify] lookupPlaceInBounds URL:', redactUrl(url));
 
@@ -76,7 +80,7 @@ export class GeoapifyApiService implements IPlacesService {
       return null;
     }
 
-    const bounds = geoapifyBoundingBox(feature.bbox ?? feature.properties?.bbox);
+    const bounds = geoapifyBoundingBox(feature.bbox);
 
     if (bounds?.isValid()) {
       return bounds;
@@ -88,10 +92,10 @@ export class GeoapifyApiService implements IPlacesService {
       return null;
     }
 
-    return PlacesBoundingBox.fromCoordinates([{ longitude: coords[0], latitude: coords[1] }], 2.0);
+    return PlacesBoundingBox.aroundPoint({ longitude: coords[0], latitude: coords[1] }, km(2));
   }
 
-  private async executeSearch(searchText: string, proximityBias?: { longitude: number; latitude: number }): Promise<Place[]> {
+  private async executeSearch(searchText: string, proximityBias?: Coordinate): Promise<Place[]> {
     const url = buildGeoapifySearchUrl(searchText, this.extensionSettings.apiKey, { proximity: proximityBias, country: this.extensionSettings.country });
 
     const response = await requestUrl({ url });

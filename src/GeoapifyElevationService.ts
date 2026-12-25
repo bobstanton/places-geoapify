@@ -15,7 +15,7 @@ export class GeoapifyElevationService extends ElevationServiceBase {
 
     for (let offset = 0; offset < coordinates.length; offset += 1000) {
       const batch = coordinates.slice(offset, offset + 1000);
-      const params = new URLSearchParams({ apiKey: this.extensionSettings.apiKey ?? '' });
+      const params = new URLSearchParams({ apiKey: this.extensionSettings.apiKey });
       const response = await requestUrl({
         url: `https://api.geoapify.com/v1/geodata/elevation?${String(params)}`,
         method: 'POST',
@@ -59,7 +59,7 @@ export class GeoapifyElevationService extends ElevationServiceBase {
     return 'geoapify';
   }
 
-  protected getProviderDisplayName(): string {
+  protected override getProviderDisplayName(): string {
     return 'Geoapify';
   }
 }
