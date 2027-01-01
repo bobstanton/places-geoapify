@@ -1,5 +1,6 @@
+import { travelMatrixOverlay, responseJson } from "places-shared/services";
 import type { UnitsSystem } from 'places-shared/units';
-import { isRecord, logger } from "places-shared/utils";
+import { shape, arrayOf, isFiniteNumber, isRecord, logger } from "places-shared/utils";
 import type * as GeoJSON from "geojson";
 import type { RouteLegMetricInput, ProviderSettings, RouteHttpClient } from "places-shared/services";
 import { geoapifyLegs } from './GeoapifyLegs';
@@ -39,7 +40,7 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
 
   getCapabilities(): RouteOverlayCapabilities {
     return {
-      routeOptimization: false,
+      matrix: true, routeOptimization: false,
       routeElevation: true,
       routeConditions: ['surface', 'waytype'],
       distanceIsochrones: true,
@@ -51,6 +52,17 @@ export class GeoapifyRouteOverlayService implements RouteOverlayService {
 
   async getDirectionsOverlay(request: DirectionsOverlayRequest): Promise<GeoJSON.FeatureCollection> {
     assertProviderApiKey(this.extensionSettings.apiKey, "Geoapify");
+    if (request.matrix) return travelMatrixOverlay(request, async points => {
+      const [source, ...targets] = points.map(point => ({ location: [point.longitude, point.latitude] }));
+      const response = await executeRateLimited(geoapifyRateLimits, "matrix", () => this.http({
+        url: `https://api.geoapify.com/v1/routematrix?apiKey=${encodeURIComponent(this.extensionSettings.apiKey ?? "")}`,
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sources: [source], targets, mode: mapTravelMode(request.mode, GEOAPIFY_MODES) }),
+      }));
+      if (response.status >= 400) throw new Error(formatProviderApiError({ provider: "Geoapify", operation: "matrix", status: response.status, json: response.json, text: response.text }));
+      const row = responseJson(response, shape({ sources_to_targets: arrayOf(arrayOf(shape({ time: isFiniteNumber, distance: isFiniteNumber }))) })).sources_to_targets[0];
+      return { durations: [row.map(cell => cell.time)], distances: [row.map(cell => cell.distance)] };
+    });
 
     if (request.optimize) {
       throw new Error("The Geoapify directions overlay does not support waypoint optimization.");

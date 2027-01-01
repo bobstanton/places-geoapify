@@ -1,3 +1,4 @@
+import { overlayPresets } from "./TilesetPresets";
 import { App, Plugin } from "obsidian";
 import { IPlaceExtensionSettings, IPlacesExtensionHostSettings } from "places-shared/settings";
 import { IPlacePluginExtension, IPlacePluginExtensionExports, registerPlaceExtensionLifecycle, settingsOnlyExports, PLACES_EXTENSION_API_VERSION, type ExtensionSettingsGroup } from "places-shared/obsidian/services";
@@ -11,8 +12,6 @@ import { GeoapifyElevationService } from "./GeoapifyElevationService";
 import { GeoapifyRouteOverlayService } from "./GeoapifyRouteOverlayService";
 import { GeoapifySnapService } from "./GeoapifySnapService";
 import "maplibre-gl/dist/maplibre-gl.css";
-import "places-shared/error-styles.css";
-import "places-shared/maplibre-styles.css";
 import { GEOAPIFY_STYLES, geoapifyStyleUrl } from "places-geoapify/core";
 
 const DEFAULT_SETTINGS: IPlaceExtensionSettings = {
@@ -51,6 +50,7 @@ export default class GeoapifyPlugin extends Plugin implements IPlacePluginExtens
 
     return {
       apiVersion: PLACES_EXTENSION_API_VERSION,
+      overlayPresets: overlayPresets(extensionSettings),
       providers: [
         {
           name: "geoapify",

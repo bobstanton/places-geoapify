@@ -6,6 +6,8 @@ import { Coordinate, PlacesBoundingBox } from "places-shared/geo";
 import { km } from "places-shared/units";
 import { IPlaceExtensionSettings } from "places-shared/settings";
 import { IPlacesService, lookupPlaceWithNearOrInQuery } from "places-shared/services";
+import { executeRateLimited } from "places-shared/services";
+import { geoapifyRateLimits } from "./GeoapifyRateLimits";
 import { logger } from "places-shared/utils";
 export class GeoapifyApiService implements IPlacesService {
   constructor(public extensionSettings: IPlaceExtensionSettings) {}
@@ -37,16 +39,19 @@ export class GeoapifyApiService implements IPlacesService {
     }
 
     try {
-      const country = parseCountryCodes(this.extensionSettings.country, 'lower').join(',');
-      const filter = `rect:${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}${country ? `|countrycode:${country}` : ''}`;
+      const codes = parseCountryCodes(this.extensionSettings.country, 'lower').filter(code => code !== 'none');
+      const country = codes.join(',');
+      const rectangle = `rect:${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}`;
+      const filter = `${rectangle}${country ? `|countrycode:${country}` : ''}`;
       const categories = /^category:\s*([a-z0-9_.]+(?:,[a-z0-9_.]+)*)$/i.exec(query.trim())?.[1];
+      if (categories && country === "auto") throw new Error("Choose a two-letter country code or clear Country for Geoapify category searches.");
       const url = categories
-        ? `https://api.geoapify.com/v2/places?${new URLSearchParams({ categories, filter, apiKey: this.extensionSettings.apiKey })}`
+        ? `https://api.geoapify.com/v2/places?${new URLSearchParams({ categories, filter: rectangle, apiKey: this.extensionSettings.apiKey })}`
         : buildGeoapifySearchUrl(query.trim(), this.extensionSettings.apiKey, { filter });
 
       logger.scope('Places').debug('[Geoapify] lookupPlaceInBounds URL:', redactUrl(url));
 
-      const response = await requestUrl({ url });
+      const response = await executeRateLimited(geoapifyRateLimits, "geocoding", () => requestUrl({ url, throw: false }));
 
       if (response.status >= 400) {
         logger.scope('Places').error("Geoapify bounded search error:", response.status);
@@ -56,7 +61,8 @@ export class GeoapifyApiService implements IPlacesService {
 
       const features = getUnknownArrayProperty(response.json, 'features');
 
-      return features.map((feature) => geoapifyFeatureToPlace(feature)).filter((place): place is Place => place !== null);
+      return features.filter(feature => !categories || !codes.length || (isGeoapifyFeature(feature) && codes.includes(feature.properties.country_code?.toLowerCase() ?? "")))
+        .map((feature) => geoapifyFeatureToPlace(feature)).filter((place): place is Place => place !== null);
     } catch (error) {
       logger.scope('Places').error("Geoapify bounded search error:", error);
 
@@ -66,7 +72,7 @@ export class GeoapifyApiService implements IPlacesService {
 
   private async geocodeLocationBounds(location: string): Promise<PlacesBoundingBox | null> {
     const url = buildGeoapifySearchUrl(location, this.extensionSettings.apiKey, { limit: 1, country: this.extensionSettings.country });
-    const response = await requestUrl({ url });
+    const response = await executeRateLimited(geoapifyRateLimits, "geocoding", () => requestUrl({ url, throw: false }));
 
     if (response.status >= 400) {
       logger.scope('Places').error("Geoapify location geocode error:", response.status);
@@ -98,7 +104,7 @@ export class GeoapifyApiService implements IPlacesService {
   private async executeSearch(searchText: string, proximityBias?: Coordinate): Promise<Place[]> {
     const url = buildGeoapifySearchUrl(searchText, this.extensionSettings.apiKey, { proximity: proximityBias, country: this.extensionSettings.country });
 
-    const response = await requestUrl({ url });
+    const response = await executeRateLimited(geoapifyRateLimits, "geocoding", () => requestUrl({ url, throw: false }));
 
     if (response.status >= 400) {
       logger.scope('Places').error("Geoapify Geocoding API error:", response.status);
@@ -119,7 +125,7 @@ export class GeoapifyApiService implements IPlacesService {
     try {
       const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${coordinate.latitude}&lon=${coordinate.longitude}&apiKey=${this.extensionSettings.apiKey}&format=json&limit=10&type=amenity`;
       
-      const response = await requestUrl({ url });
+      const response = await executeRateLimited(geoapifyRateLimits, "geocoding", () => requestUrl({ url, throw: false }));
       
       if (response.status >= 400) {
         logger.scope('Places').error("Geoapify reverse geocoding API error:", response.status);

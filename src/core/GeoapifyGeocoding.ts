@@ -32,6 +32,7 @@ export interface GeoapifyProperties {
   county?: unknown;
   postcode?: unknown;
   country?: unknown;
+  country_code?: string;
   datasource?: {
     sourcename?: string;
     attribution?: string;
@@ -151,7 +152,7 @@ export function buildGeoapifySearchUrl(query: string, apiKey: string, options: {
   if (options.proximity) params.set('bias', `proximity:${options.proximity.longitude},${options.proximity.latitude}`);
 
   if (options.filter) params.set('filter', options.filter);
-  else if (options.country && typeof options.country === 'string') params.set('filter', `countrycode:${options.country.toLowerCase()}`);
+  else if (options.country && options.country.toLowerCase() !== 'none') params.set('filter', `countrycode:${options.country.toLowerCase()}`);
 
   if (options.format) params.set('format', options.format);
 
